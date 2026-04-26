@@ -1,0 +1,6 @@
+{
+  "name": "极简附近聊 (Nearby Chat)",
+  "description": "基于 Android 16 设计规范的近场社交聊天应用，支持范围发现、实时单聊与群聊。",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": []
+}

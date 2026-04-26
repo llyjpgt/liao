@@ -1,0 +1,103 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- User Rules ---
+    function isValidUser(data) {
+      return data.uid == request.auth.uid 
+             && data.displayName is string && data.displayName.size() <= 50
+             && (data.photoURL == null || (data.photoURL is string && data.photoURL.size() <= 500))
+             && data.email == request.auth.token.email
+             && (!data.keys().hasAll(['location']) || (data.location.lat is number && data.location.lng is number));
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn();
+      allow list: if isSignedIn(); // For discovery
+      allow create: if isOwner(userId) && isValidUser(incoming()) 
+                      && incoming().keys().hasAll(['uid', 'displayName', 'email', 'createdAt'])
+                      && incoming().createdAt == request.time;
+      allow update: if isOwner(userId) && isValidUser(incoming())
+                      && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'status', 'lastSeen', 'location', 'updatedAt'])
+                      && incoming().updatedAt == request.time;
+    }
+
+    match /users/{userId}/friends/{friendId} {
+      allow read: if isOwner(userId);
+      allow write: if isOwner(userId) && isValidId(friendId);
+    }
+
+    // --- Chat Rules ---
+    function isChatMember(chatData) {
+      return isSignedIn() && request.auth.uid in chatData.members;
+    }
+
+    function isValidChat(data) {
+      return data.type in ['single', 'group']
+             && data.members is list && data.members.size() >= 1 && data.members.size() <= 100
+             && (data.type == 'single' ? data.members.size() == 2 : true)
+             && (data.name == null || (data.name is string && data.name.size() <= 100));
+    }
+
+    match /chats/{chatId} {
+      allow get: if isChatMember(existing());
+      allow list: if isSignedIn() && request.auth.uid in resource.data.members;
+      
+      allow create: if isSignedIn() 
+                      && isValidChat(incoming())
+                      && request.auth.uid in incoming().members
+                      && incoming().createdAt == request.time;
+                      
+      allow update: if isChatMember(existing())
+                      && isValidChat(incoming())
+                      && (
+                        // Update last message
+                        incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'updatedAt'])
+                        // Update group name (for groups)
+                        || (existing().type == 'group' && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']))
+                        // Join/Leave group
+                        || (existing().type == 'group' && incoming().diff(existing()).affectedKeys().hasOnly(['members', 'updatedAt']))
+                      )
+                      && incoming().updatedAt == request.time;
+    }
+
+    match /chats/{chatId}/messages/{messageId} {
+      function getChat() {
+        return get(/databases/$(database)/documents/chats/$(chatId)).data;
+      }
+      
+      allow read: if isChatMember(getChat());
+      
+      allow create: if isChatMember(getChat())
+                      && incoming().chatId == chatId
+                      && incoming().senderId == request.auth.uid
+                      && incoming().text is string && incoming().text.size() <= 5000
+                      && incoming().createdAt == request.time;
+    }
+  }
+}
